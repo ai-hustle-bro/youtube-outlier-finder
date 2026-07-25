@@ -273,7 +273,7 @@
     };
   }
   function cacheKey(p) {
-    return [p.q, p.days, p.order, p.region].join(" ");
+    return JSON.stringify([p.q, p.days, p.order, p.region]);
   }
   function readCache(k) {
     var all = lsGet(CACHE_STORE, {});
