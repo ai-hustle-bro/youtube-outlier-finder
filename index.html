@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YouTube 外れ値リサーチ — 登録者数に対して伸びすぎた動画を探す</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --line:#2a2f3a;
+    --fg:#e7e9ee; --muted:#9aa3b2; --accent:#ff4d4d; --ok:#3ecf8e; --warn:#f0b429;
+  }
+  @media (prefers-color-scheme: light){
+    :root{ --bg:#f6f7f9; --panel:#fff; --panel2:#f0f2f5; --line:#dde1e8;
+           --fg:#15181d; --muted:#5c6675; }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+       font-family:system-ui,-apple-system,"Segoe UI","Hiragino Kaku Gothic ProN","Noto Sans JP",sans-serif;
+       line-height:1.6}
+  .wrap{max-width:1100px;margin:0 auto;padding:24px 16px 80px}
+  header h1{font-size:1.5rem;margin:0 0 6px}
+  header p{margin:0;color:var(--muted);font-size:.9rem}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;margin:18px 0}
+  .keyrow{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  input,select,button{font:inherit;color:var(--fg);background:var(--panel2);
+       border:1px solid var(--line);border-radius:6px;padding:8px 10px}
+  input:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px}
+  button{cursor:pointer;background:var(--accent);color:#fff;border:none;font-weight:600;padding:9px 18px}
+  button:disabled{opacity:.5;cursor:not-allowed}
+  button.ghost{background:transparent;border:1px solid var(--line);color:var(--muted);font-weight:400;padding:8px 12px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+  label{display:block;font-size:.78rem;color:var(--muted);margin-bottom:4px}
+  .full{width:100%}
+  .note{font-size:.82rem;color:var(--muted)}
+  .privacy{border-left:3px solid var(--ok);padding-left:12px}
+  .quota{font-size:.8rem;color:var(--muted);margin-top:10px}
+  .tablewrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+  table{border-collapse:collapse;width:100%;min-width:760px;font-size:.88rem}
+  th,td{border-bottom:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+  th{color:var(--muted);font-weight:600;font-size:.78rem;white-space:nowrap}
+  td.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+  .score{font-weight:700}
+  .s-hi{color:var(--accent)} .s-mid{color:var(--warn)} .s-lo{color:var(--muted)}
+  .thumb{width:110px;border-radius:4px;display:block}
+  .title a{color:var(--fg);text-decoration:none;font-weight:600}
+  .title a:hover{text-decoration:underline}
+  .ch{color:var(--muted);font-size:.8rem}
+  .status{margin:12px 0;font-size:.9rem}
+  .err{color:var(--accent)}
+  footer{margin-top:40px;border-top:1px solid var(--line);padding-top:18px;font-size:.85rem;color:var(--muted)}
+  footer a{color:var(--fg)}
+  code{background:var(--panel2);padding:1px 5px;border-radius:4px;font-size:.85em}
+  details summary{cursor:pointer;color:var(--muted);font-size:.85rem}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>YouTube 外れ値リサーチ</h1>
+  <p>登録者数のわりに再生されすぎている動画＝「外れ値」を探します。伸びているネタの型を見つけるための道具です。</p>
+</header>
+
+<div class="card privacy">
+  <strong>あなたの API キーはこのブラウザから出ません。</strong>
+  <div class="note" style="margin-top:6px">
+    このページにサーバーはありません。キーは <code>localStorage</code> に保存され、通信先は
+    <code>www.googleapis.com</code> だけです。ページを保存してオフラインの
+    <code>file://</code> から開いても同じように動きます。ソースを読めば確認できます（このHTML1枚が全部です）。
+  </div>
+</div>
+
+<div class="card">
+  <label for="apikey">YouTube Data API キー（無料。Google Cloud で発行）</label>
+  <div class="keyrow">
+    <input id="apikey" class="full" type="password" placeholder="AIza..." style="flex:1;min-width:240px">
+    <button class="ghost" id="toggleKey" type="button">表示</button>
+    <button class="ghost" id="clearKey" type="button">消去</button>
+  </div>
+  <details style="margin-top:10px">
+    <summary>キーの取り方（3分・無料・カード登録不要）</summary>
+    <div class="note" style="margin-top:8px">
+      1. <a href="https://console.cloud.google.com/" target="_blank" rel="noopener noreferrer">Google Cloud Console</a> でプロジェクトを作る<br>
+      2. 「APIとサービス」→「ライブラリ」→ <em>YouTube Data API v3</em> を有効化<br>
+      3. 「認証情報」→「認証情報を作成」→「APIキー」<br>
+      無料枠は1日10,000ユニット。この検索は1回あたり約102ユニット使うので、<strong>1日およそ98回</strong>まわせます。
+    </div>
+  </details>
+</div>
+
+<div class="card">
+  <div class="grid">
+    <div style="grid-column:1/-1">
+      <label for="q">キーワード</label>
+      <input id="q" class="full" placeholder="例: 副業 AI">
+    </div>
+    <div>
+      <label for="days">投稿時期</label>
+      <select id="days">
+        <option value="7">過去7日</option>
+        <option value="30" selected>過去30日</option>
+        <option value="90">過去90日</option>
+        <option value="365">過去1年</option>
+        <option value="0">指定なし</option>
+      </select>
+    </div>
+    <div>
+      <label for="dur">尺</label>
+      <select id="dur">
+        <option value="any" selected>すべて</option>
+        <option value="short">ショートのみ（〜60秒）</option>
+        <option value="long">通常のみ（60秒〜）</option>
+      </select>
+    </div>
+    <div>
+      <label for="minviews">最低再生数</label>
+      <input id="minviews" type="number" value="1000" min="0" step="1000">
+    </div>
+    <div>
+      <label for="maxsubs">登録者数の上限</label>
+      <input id="maxsubs" type="number" value="0" min="0" step="1000" placeholder="0 = 制限なし">
+    </div>
+    <div>
+      <label for="region">地域</label>
+      <select id="region">
+        <option value="JP" selected>日本</option>
+        <option value="US">アメリカ</option>
+        <option value="">指定なし</option>
+      </select>
+    </div>
+    <div>
+      <label for="order">検索の並び</label>
+      <select id="order">
+        <option value="relevance" selected>関連度</option>
+        <option value="viewCount">再生数</option>
+        <option value="date">新着</option>
+      </select>
+    </div>
+  </div>
+  <div style="margin-top:14px">
+    <button id="go">検索</button>
+    <span class="quota" id="quota"></span>
+  </div>
+</div>
+
+<div class="status" id="status"></div>
+
+<div class="card" id="resultCard" style="display:none">
+  <div class="keyrow" style="justify-content:space-between;margin-bottom:10px">
+    <strong id="resultCount"></strong>
+    <button class="ghost" id="csv" type="button">CSV で保存</button>
+  </div>
+  <div class="tablewrap">
+    <table id="tbl">
+      <thead>
+        <tr>
+          <th></th><th>動画</th>
+          <th class="num" data-sort="score">外れ値 ▼</th>
+          <th class="num" data-sort="views">再生数</th>
+          <th class="num" data-sort="subs">登録者</th>
+          <th class="num" data-sort="published">投稿</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+  </div>
+  <div class="note" style="margin-top:12px">
+    <strong>外れ値</strong> = 再生数 ÷ チャンネル登録者数。10 なら「登録者の10倍に届いた」ということ。
+    登録者が極端に少ないチャンネルは数字が跳ねやすいので、登録者数の列も一緒に見てください。
+  </div>
+</div>
+
+<footer>
+  <p>
+    このツールは1枚の HTML ファイルです。ビルドもサーバーも要りません。
+    <a href="https://github.com/ai-hustle-bro/youtube-outlier-finder" target="_blank" rel="noopener noreferrer">GitHub</a>
+    から clone して <code>index.html</code> をダブルクリックすればローカルで動きますし、
+    Cloudflare Pages / GitHub Pages / Netlify に fork したリポジトリを繋げば自分のものとして公開できます（ビルドコマンドは空欄）。
+  </p>
+  <p class="note">
+    仕組みの解説とコードの読み方 → <a href="#" id="noteLink">note の記事</a>（準備中）
+  </p>
+</footer>
+
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var API = "https://www.googleapis.com/youtube/v3/";
+  var KEY_STORE = "yt_outlier_api_key";
+  var rows = [];
+  var sortKey = "score", sortDesc = true;
+
+  var $ = function (id) { return document.getElementById(id); };
+  var esc = function (s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  };
+  var nf = new Intl.NumberFormat("ja-JP");
+
+  // ---- key handling: localStorage only, never sent anywhere but googleapis.com ----
+  var keyInput = $("apikey");
+  try { keyInput.value = localStorage.getItem(KEY_STORE) || ""; } catch (e) {}
+  keyInput.addEventListener("input", function () {
+    try { localStorage.setItem(KEY_STORE, keyInput.value.trim()); } catch (e) {}
+  });
+  $("toggleKey").addEventListener("click", function () {
+    var showing = keyInput.type === "text";
+    keyInput.type = showing ? "password" : "text";
+    this.textContent = showing ? "表示" : "隠す";
+  });
+  $("clearKey").addEventListener("click", function () {
+    keyInput.value = "";
+    try { localStorage.removeItem(KEY_STORE); } catch (e) {}
+    setStatus("キーを消しました。");
+  });
+
+  function setStatus(msg, isErr) {
+    var el = $("status");
+    el.className = "status" + (isErr ? " err" : "");
+    el.textContent = msg || "";
+  }
+
+  // ---- ISO8601 duration -> seconds ----
+  function durSeconds(iso) {
+    var m = /^P(?:(\d+)D)?T?(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?$/.exec(iso || "");
+    if (!m) return null;
+    return (+m[1] || 0) * 86400 + (+m[2] || 0) * 3600 + (+m[3] || 0) * 60 + (+m[4] || 0);
+  }
+
+  function get(path, params) {
+    var u = new URL(API + path);
+    Object.keys(params).forEach(function (k) {
+      if (params[k] !== "" && params[k] != null) u.searchParams.set(k, params[k]);
+    });
+    u.searchParams.set("key", keyInput.value.trim());
+    return fetch(u.toString()).then(function (r) {
+      return r.json().then(function (j) {
+        if (!r.ok) {
+          var msg = (j && j.error && j.error.message) || ("HTTP " + r.status);
+          var reason = j && j.error && j.error.errors && j.error.errors[0] && j.error.errors[0].reason;
+          if (reason === "quotaExceeded") msg = "本日の無料枠(10,000ユニット)を使い切りました。明日また使えます。";
+          throw new Error(msg);
+        }
+        return j;
+      });
+    });
+  }
+
+  function chunk(arr, n) {
+    var out = [];
+    for (var i = 0; i < arr.length; i += n) out.push(arr.slice(i, i + n));
+    return out;
+  }
+
+  function search() {
+    if (!keyInput.value.trim()) { setStatus("先に API キーを入れてください。", true); return; }
+    var q = $("q").value.trim();
+    if (!q) { setStatus("キーワードを入れてください。", true); return; }
+
+    var days = +$("days").value;
+    var params = {
+      part: "snippet", type: "video", q: q, maxResults: 50,
+      order: $("order").value, regionCode: $("region").value,
+      relevanceLanguage: $("region").value === "JP" ? "ja" : ""
+    };
+    if (days > 0) {
+      params.publishedAfter = new Date(Date.now() - days * 86400000).toISOString();
+    }
+
+    $("go").disabled = true;
+    setStatus("検索中…");
+    $("quota").textContent = "";
+
+    var used = 0;
+
+    get("search", params).then(function (s) {
+      used += 100;
+      var ids = (s.items || []).map(function (it) { return it.id && it.id.videoId; }).filter(Boolean);
+      if (!ids.length) throw new Error("該当する動画がありませんでした。条件をゆるめてみてください。");
+      return get("videos", { part: "snippet,statistics,contentDetails", id: ids.join(",") })
+        .then(function (v) { used += 1; return v.items || []; });
+    }).then(function (videos) {
+      var chIds = [];
+      videos.forEach(function (v) {
+        var c = v.snippet && v.snippet.channelId;
+        if (c && chIds.indexOf(c) === -1) chIds.push(c);
+      });
+      return Promise.all(chunk(chIds, 50).map(function (part) {
+        return get("channels", { part: "snippet,statistics", id: part.join(",") })
+          .then(function (r) { used += 1; return r.items || []; });
+      })).then(function (parts) {
+        var subs = {};
+        parts.forEach(function (list) {
+          list.forEach(function (c) {
+            subs[c.id] = {
+              subs: +(c.statistics && c.statistics.subscriberCount || 0),
+              hidden: !!(c.statistics && c.statistics.hiddenSubscriberCount),
+              title: c.snippet && c.snippet.title
+            };
+          });
+        });
+        return { videos: videos, subs: subs };
+      });
+    }).then(function (d) {
+      var minViews = +$("minviews").value || 0;
+      var maxSubs = +$("maxsubs").value || 0;
+      var durMode = $("dur").value;
+
+      rows = d.videos.map(function (v) {
+        var ch = d.subs[v.snippet.channelId] || { subs: 0, hidden: true, title: v.snippet.channelTitle };
+        var views = +(v.statistics && v.statistics.viewCount || 0);
+        var secs = durSeconds(v.contentDetails && v.contentDetails.duration);
+        return {
+          id: v.id,
+          title: v.snippet.title,
+          channel: ch.title || v.snippet.channelTitle,
+          channelId: v.snippet.channelId,
+          thumb: (v.snippet.thumbnails && (v.snippet.thumbnails.medium || v.snippet.thumbnails.default) || {}).url || "",
+          published: v.snippet.publishedAt,
+          views: views,
+          subs: ch.subs,
+          hiddenSubs: ch.hidden,
+          secs: secs,
+          score: ch.subs > 0 ? views / ch.subs : null
+        };
+      }).filter(function (r) {
+        if (r.views < minViews) return false;
+        if (maxSubs > 0 && r.subs > maxSubs) return false;
+        if (durMode === "short" && !(r.secs != null && r.secs <= 60)) return false;
+        if (durMode === "long" && !(r.secs != null && r.secs > 60)) return false;
+        return true;
+      });
+
+      render();
+      setStatus("");
+      $("quota").textContent = "この検索で使った枠: 約 " + used + " ユニット（1日10,000まで）";
+    }).catch(function (e) {
+      setStatus(e.message || String(e), true);
+      $("resultCard").style.display = "none";
+    }).then(function () {
+      $("go").disabled = false;
+    });
+  }
+
+  function sortRows() {
+    rows.sort(function (a, b) {
+      var x = a[sortKey], y = b[sortKey];
+      if (sortKey === "published") { x = Date.parse(x); y = Date.parse(y); }
+      if (x == null) return 1;
+      if (y == null) return -1;
+      return sortDesc ? y - x : x - y;
+    });
+  }
+
+  function render() {
+    sortRows();
+    var tb = document.querySelector("#tbl tbody");
+    if (!rows.length) {
+      $("resultCard").style.display = "block";
+      $("resultCount").textContent = "条件に合う動画は0件でした";
+      tb.innerHTML = "";
+      return;
+    }
+    tb.innerHTML = rows.map(function (r) {
+      var cls = r.score == null ? "s-lo" : r.score >= 10 ? "s-hi" : r.score >= 3 ? "s-mid" : "s-lo";
+      var scoreTxt = r.score == null
+        ? (r.hiddenSubs ? "登録者非公開" : "—")
+        : (r.score >= 100 ? Math.round(r.score) : r.score.toFixed(1)) + "x";
+      var url = "https://www.youtube.com/watch?v=" + r.id;
+      return "<tr>"
+        + '<td><a href="' + url + '" target="_blank" rel="noopener noreferrer">'
+        + (r.thumb ? '<img class="thumb" loading="lazy" src="' + esc(r.thumb) + '" alt="">' : "") + "</a></td>"
+        + '<td class="title"><a href="' + url + '" target="_blank" rel="noopener noreferrer">' + esc(r.title) + "</a>"
+        + '<div class="ch">' + esc(r.channel)
+        + (r.secs != null ? " ・ " + (r.secs <= 60 ? "ショート" : Math.floor(r.secs / 60) + "分") : "") + "</div></td>"
+        + '<td class="num score ' + cls + '">' + scoreTxt + "</td>"
+        + '<td class="num">' + nf.format(r.views) + "</td>"
+        + '<td class="num">' + (r.hiddenSubs ? "非公開" : nf.format(r.subs)) + "</td>"
+        + '<td class="num">' + r.published.slice(0, 10) + "</td>"
+        + "</tr>";
+    }).join("");
+    $("resultCard").style.display = "block";
+    $("resultCount").textContent = rows.length + " 件";
+  }
+
+  document.querySelectorAll("#tbl th[data-sort]").forEach(function (th) {
+    th.style.cursor = "pointer";
+    th.addEventListener("click", function () {
+      var k = th.getAttribute("data-sort");
+      if (sortKey === k) sortDesc = !sortDesc; else { sortKey = k; sortDesc = true; }
+      document.querySelectorAll("#tbl th[data-sort]").forEach(function (o) {
+        o.textContent = o.textContent.replace(/ [▼▲]$/, "");
+      });
+      th.textContent += sortDesc ? " ▼" : " ▲";
+      render();
+    });
+  });
+
+  $("csv").addEventListener("click", function () {
+    var head = ["外れ値", "再生数", "登録者", "投稿日", "タイトル", "チャンネル", "URL"];
+    var lines = [head.join(",")].concat(rows.map(function (r) {
+      return [
+        r.score == null ? "" : r.score.toFixed(2),
+        r.views, r.hiddenSubs ? "" : r.subs, r.published.slice(0, 10),
+        '"' + r.title.replace(/"/g, '""') + '"',
+        '"' + r.channel.replace(/"/g, '""') + '"',
+        "https://www.youtube.com/watch?v=" + r.id
+      ].join(",");
+    }));
+    var blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "yt-outlier.csv";
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  });
+
+  $("go").addEventListener("click", search);
+  $("q").addEventListener("keydown", function (e) { if (e.key === "Enter") search(); });
+})();
+</script>
+</body>
+</html>
