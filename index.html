@@ -34,6 +34,10 @@
   .note{font-size:.82rem;color:var(--muted)}
   .privacy{border-left:3px solid var(--ok);padding-left:12px}
   .quota{font-size:.8rem;color:var(--muted);margin-top:10px}
+  .cachebar{margin-top:12px;padding:8px 12px;border-radius:6px;background:var(--panel2);
+            font-size:.82rem;color:var(--muted);display:none;align-items:center;gap:10px;flex-wrap:wrap}
+  .cachebar.on{display:flex}
+  .cachebar b{color:var(--ok)}
   .tablewrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
   table{border-collapse:collapse;width:100%;min-width:760px;font-size:.88rem}
   th,td{border-bottom:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
@@ -105,22 +109,6 @@
       </select>
     </div>
     <div>
-      <label for="dur">尺</label>
-      <select id="dur">
-        <option value="any" selected>すべて</option>
-        <option value="short">ショートのみ（〜60秒）</option>
-        <option value="long">通常のみ（60秒〜）</option>
-      </select>
-    </div>
-    <div>
-      <label for="minviews">最低再生数</label>
-      <input id="minviews" type="number" value="1000" min="0" step="1000">
-    </div>
-    <div>
-      <label for="maxsubs">登録者数の上限</label>
-      <input id="maxsubs" type="number" value="0" min="0" step="1000" placeholder="0 = 制限なし">
-    </div>
-    <div>
       <label for="region">地域</label>
       <select id="region">
         <option value="JP" selected>日本</option>
@@ -137,9 +125,40 @@
       </select>
     </div>
   </div>
-  <div style="margin-top:14px">
+
+  <div class="keyrow" style="margin-top:14px">
     <button id="go">検索</button>
-    <span class="quota" id="quota"></span>
+    <button class="ghost" id="clearCache" type="button">保存済みの結果を消す</button>
+    <span class="quota" id="quota" style="margin-top:0"></span>
+  </div>
+
+  <div class="cachebar" id="cachebar">
+    <span id="cachemsg"></span>
+    <button class="ghost" id="refetch" type="button">最新を取得（102ユニット消費）</button>
+  </div>
+</div>
+
+<div class="card">
+  <div class="note" style="margin-bottom:10px">
+    絞り込み（<b>API を使いません。何度変えても0ユニット</b>）
+  </div>
+  <div class="grid">
+    <div>
+      <label for="dur">尺</label>
+      <select id="dur">
+        <option value="any" selected>すべて</option>
+        <option value="short">ショートのみ（〜60秒）</option>
+        <option value="long">通常のみ（60秒〜）</option>
+      </select>
+    </div>
+    <div>
+      <label for="minviews">最低再生数</label>
+      <input id="minviews" type="number" value="1000" min="0" step="1000">
+    </div>
+    <div>
+      <label for="maxsubs">登録者数の上限</label>
+      <input id="maxsubs" type="number" value="0" min="0" step="1000" placeholder="0 = 制限なし">
+    </div>
   </div>
 </div>
 
@@ -190,8 +209,17 @@
 
   var API = "https://www.googleapis.com/youtube/v3/";
   var KEY_STORE = "yt_outlier_api_key";
-  var rows = [];
+  var CACHE_STORE = "yt_outlier_cache_v1";     // 検索結果 (search+videos+channels の合成)
+  var CH_STORE = "yt_outlier_channels_v1";     // チャンネル統計 (キーワードをまたいで再利用)
+  var SAVED_STORE = "yt_outlier_saved_units";  // 節約できたユニットの累計
+  var CACHE_TTL = 24 * 3600 * 1000;            // 24時間
+  var CACHE_MAX = 30;                          // 保持する検索の本数 (古いものから捨てる)
+  var CH_TTL = 7 * 24 * 3600 * 1000;           // 登録者数は動きが遅いので1週間
+
+  var allRows = [];   // API/キャッシュから取れた素のデータ
+  var rows = [];      // 絞り込み後の表示用
   var sortKey = "score", sortDesc = true;
+  var lastKey = null;
 
   var $ = function (id) { return document.getElementById(id); };
   var esc = function (s) {
@@ -200,6 +228,17 @@
     });
   };
   var nf = new Intl.NumberFormat("ja-JP");
+
+  function lsGet(k, fallback) {
+    try {
+      var v = localStorage.getItem(k);
+      return v ? JSON.parse(v) : fallback;
+    } catch (e) { return fallback; }
+  }
+  function lsSet(k, v) {
+    try { localStorage.setItem(k, JSON.stringify(v)); return true; }
+    catch (e) { return false; }
+  }
 
   // ---- key handling: localStorage only, never sent anywhere but googleapis.com ----
   var keyInput = $("apikey");
@@ -222,6 +261,79 @@
     var el = $("status");
     el.className = "status" + (isErr ? " err" : "");
     el.textContent = msg || "";
+  }
+
+  // ---- cache ----
+  function searchParamsOf() {
+    return {
+      q: $("q").value.trim(),
+      days: +$("days").value,
+      order: $("order").value,
+      region: $("region").value
+    };
+  }
+  function cacheKey(p) {
+    return [p.q, p.days, p.order, p.region].join(" ");
+  }
+  function readCache(k) {
+    var all = lsGet(CACHE_STORE, {});
+    var hit = all[k];
+    if (!hit) return null;
+    if (Date.now() - hit.at > CACHE_TTL) {
+      delete all[k];
+      lsSet(CACHE_STORE, all);
+      return null;
+    }
+    return hit;
+  }
+  function writeCache(k, data) {
+    var all = lsGet(CACHE_STORE, {});
+    all[k] = { at: Date.now(), rows: data };
+    var keys = Object.keys(all);
+    if (keys.length > CACHE_MAX) {
+      keys.sort(function (a, b) { return all[a].at - all[b].at; });
+      while (keys.length > CACHE_MAX) delete all[keys.shift()];
+    }
+    if (!lsSet(CACHE_STORE, all)) {
+      // 容量オーバー時は全部捨てて今回ぶんだけ残す
+      lsSet(CACHE_STORE, {});
+      lsSet(CACHE_STORE, (function () { var o = {}; o[k] = { at: Date.now(), rows: data }; return o; })());
+    }
+  }
+  function readChannels(ids) {
+    var all = lsGet(CH_STORE, {});
+    var found = {}, missing = [];
+    for (var i = 0; i < ids.length; i++) {
+      var c = all[ids[i]];
+      if (c && Date.now() - c.at < CH_TTL) found[ids[i]] = c;
+      else missing.push(ids[i]);
+    }
+    return { found: found, missing: missing };
+  }
+  function writeChannels(map) {
+    var all = lsGet(CH_STORE, {});
+    for (var id in map) if (map.hasOwnProperty(id)) all[id] = map[id];
+    lsSet(CH_STORE, all);
+  }
+  function addSaved(n) {
+    var cur = lsGet(SAVED_STORE, 0) || 0;
+    lsSet(SAVED_STORE, cur + n);
+    return cur + n;
+  }
+  function ageText(at) {
+    var m = Math.round((Date.now() - at) / 60000);
+    if (m < 1) return "たった今取得";
+    if (m < 60) return m + "分前に取得";
+    var h = Math.round(m / 60);
+    return h + "時間前に取得";
+  }
+  function showCache(hit, savedUnits) {
+    var bar = $("cachebar");
+    if (!hit) { bar.className = "cachebar"; return; }
+    bar.className = "cachebar on";
+    var total = lsGet(SAVED_STORE, 0) || 0;
+    $("cachemsg").innerHTML = "保存済みの結果を表示しています（" + esc(ageText(hit.at))
+      + "）。<b>今回 " + savedUnits + " ユニット節約</b>／累計 " + nf.format(total) + " ユニット。";
   }
 
   // ---- ISO8601 duration -> seconds ----
@@ -256,26 +368,43 @@
     return out;
   }
 
-  function search() {
-    if (!keyInput.value.trim()) { setStatus("先に API キーを入れてください。", true); return; }
-    var q = $("q").value.trim();
-    if (!q) { setStatus("キーワードを入れてください。", true); return; }
+  function search(force) {
+    var p = searchParamsOf();
+    if (!p.q) { setStatus("キーワードを入れてください。", true); return; }
 
-    var days = +$("days").value;
+    var ck = cacheKey(p);
+
+    if (!force) {
+      var hit = readCache(ck);
+      if (hit) {
+        allRows = hit.rows;
+        lastKey = ck;
+        applyFilters();
+        setStatus("");
+        $("quota").textContent = "この検索で使った枠: 0 ユニット（保存済みの結果）";
+        showCache(hit, addSaved(102));
+        return;
+      }
+    }
+
+    if (!keyInput.value.trim()) { setStatus("先に API キーを入れてください。", true); return; }
+
     var params = {
-      part: "snippet", type: "video", q: q, maxResults: 50,
-      order: $("order").value, regionCode: $("region").value,
-      relevanceLanguage: $("region").value === "JP" ? "ja" : ""
+      part: "snippet", type: "video", q: p.q, maxResults: 50,
+      order: p.order, regionCode: p.region,
+      relevanceLanguage: p.region === "JP" ? "ja" : ""
     };
-    if (days > 0) {
-      params.publishedAfter = new Date(Date.now() - days * 86400000).toISOString();
+    if (p.days > 0) {
+      params.publishedAfter = new Date(Date.now() - p.days * 86400000).toISOString();
     }
 
     $("go").disabled = true;
+    $("refetch").disabled = true;
     setStatus("検索中…");
     $("quota").textContent = "";
+    showCache(null);
 
-    var used = 0;
+    var used = 0, savedHere = 0;
 
     get("search", params).then(function (s) {
       used += 100;
@@ -289,28 +418,36 @@
         var c = v.snippet && v.snippet.channelId;
         if (c && chIds.indexOf(c) === -1) chIds.push(c);
       });
-      return Promise.all(chunk(chIds, 50).map(function (part) {
+
+      // 既に知っているチャンネルは引き直さない
+      var known = readChannels(chIds);
+      var subs = {};
+      for (var id in known.found) if (known.found.hasOwnProperty(id)) subs[id] = known.found[id];
+      if (chIds.length && known.missing.length < chIds.length) savedHere += 1;
+
+      if (!known.missing.length) return { videos: videos, subs: subs };
+
+      return Promise.all(chunk(known.missing, 50).map(function (part) {
         return get("channels", { part: "snippet,statistics", id: part.join(",") })
           .then(function (r) { used += 1; return r.items || []; });
       })).then(function (parts) {
-        var subs = {};
+        var fresh = {};
         parts.forEach(function (list) {
           list.forEach(function (c) {
-            subs[c.id] = {
+            fresh[c.id] = {
+              at: Date.now(),
               subs: +(c.statistics && c.statistics.subscriberCount || 0),
               hidden: !!(c.statistics && c.statistics.hiddenSubscriberCount),
               title: c.snippet && c.snippet.title
             };
           });
         });
+        writeChannels(fresh);
+        for (var id2 in fresh) if (fresh.hasOwnProperty(id2)) subs[id2] = fresh[id2];
         return { videos: videos, subs: subs };
       });
     }).then(function (d) {
-      var minViews = +$("minviews").value || 0;
-      var maxSubs = +$("maxsubs").value || 0;
-      var durMode = $("dur").value;
-
-      rows = d.videos.map(function (v) {
+      allRows = d.videos.map(function (v) {
         var ch = d.subs[v.snippet.channelId] || { subs: 0, hidden: true, title: v.snippet.channelTitle };
         var views = +(v.statistics && v.statistics.viewCount || 0);
         var secs = durSeconds(v.contentDetails && v.contentDetails.duration);
@@ -327,23 +464,38 @@
           secs: secs,
           score: ch.subs > 0 ? views / ch.subs : null
         };
-      }).filter(function (r) {
-        if (r.views < minViews) return false;
-        if (maxSubs > 0 && r.subs > maxSubs) return false;
-        if (durMode === "short" && !(r.secs != null && r.secs <= 60)) return false;
-        if (durMode === "long" && !(r.secs != null && r.secs > 60)) return false;
-        return true;
       });
 
-      render();
+      lastKey = ck;
+      writeCache(ck, allRows);
+      if (savedHere) addSaved(savedHere);
+
+      applyFilters();
       setStatus("");
-      $("quota").textContent = "この検索で使った枠: 約 " + used + " ユニット（1日10,000まで）";
+      $("quota").textContent = "この検索で使った枠: 約 " + used + " ユニット（1日10,000まで）"
+        + (savedHere ? "／保存済みのチャンネル情報で " + savedHere + " ユニット節約" : "");
     }).catch(function (e) {
       setStatus(e.message || String(e), true);
       $("resultCard").style.display = "none";
     }).then(function () {
       $("go").disabled = false;
+      $("refetch").disabled = false;
     });
+  }
+
+  // ---- filtering happens locally: costs nothing ----
+  function applyFilters() {
+    var minViews = +$("minviews").value || 0;
+    var maxSubs = +$("maxsubs").value || 0;
+    var durMode = $("dur").value;
+    rows = allRows.filter(function (r) {
+      if (r.views < minViews) return false;
+      if (maxSubs > 0 && r.subs > maxSubs) return false;
+      if (durMode === "short" && !(r.secs != null && r.secs <= 60)) return false;
+      if (durMode === "long" && !(r.secs != null && r.secs > 60)) return false;
+      return true;
+    });
+    render();
   }
 
   function sortRows() {
@@ -400,6 +552,12 @@
     });
   });
 
+  // 絞り込みは API を使わないので、変更のたびに即反映してよい
+  ["dur", "minviews", "maxsubs"].forEach(function (id) {
+    $(id).addEventListener("input", function () { if (allRows.length) applyFilters(); });
+    $(id).addEventListener("change", function () { if (allRows.length) applyFilters(); });
+  });
+
   $("csv").addEventListener("click", function () {
     var head = ["外れ値", "再生数", "登録者", "投稿日", "タイトル", "チャンネル", "URL"];
     var lines = [head.join(",")].concat(rows.map(function (r) {
@@ -419,8 +577,18 @@
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
   });
 
-  $("go").addEventListener("click", search);
-  $("q").addEventListener("keydown", function (e) { if (e.key === "Enter") search(); });
+  $("refetch").addEventListener("click", function () { search(true); });
+  $("clearCache").addEventListener("click", function () {
+    try {
+      localStorage.removeItem(CACHE_STORE);
+      localStorage.removeItem(CH_STORE);
+    } catch (e) {}
+    showCache(null);
+    setStatus("保存済みの結果を消しました。次の検索は API を使います。");
+  });
+
+  $("go").addEventListener("click", function () { search(false); });
+  $("q").addEventListener("keydown", function (e) { if (e.key === "Enter") search(false); });
 })();
 </script>
 </body>
