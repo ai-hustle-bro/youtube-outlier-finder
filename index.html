@@ -416,7 +416,7 @@
       var chIds = [];
       videos.forEach(function (v) {
         var c = v.snippet && v.snippet.channelId;
-        if (c && chIds.indexOf(c) === -1) chIds.push(c);
+        if (c && chIds.indexOf(c) === -1) chIds.push(c);   // 重複を除く
       });
 
       // 既に知っているチャンネルは引き直さない
@@ -502,7 +502,7 @@
     rows.sort(function (a, b) {
       var x = a[sortKey], y = b[sortKey];
       if (sortKey === "published") { x = Date.parse(x); y = Date.parse(y); }
-      if (x == null) return 1;
+      if (x == null) return 1;    // 値がないものは常に後ろ
       if (y == null) return -1;
       return sortDesc ? y - x : x - y;
     });
